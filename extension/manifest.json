@@ -1,9 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Download Folder Recall",
-  "version": "0.3.0",
-  "description": "Learns download folders by URL and sends mapped release downloads to remembered folders.",
+  "version": "0.3.1",
+  "description": "Learns download folders by URL and moves mapped Brave downloads to remembered folders.",
   "homepage_url": "https://github.com/iStarTAC/download-folder-recall",
+  "minimum_chrome_version": "148",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAndviKOQ0n0/OXgZAAwNzL0DIfJtmv9TBXzBuzIbiX/Bo7NA8aRweIouUTWzivalnnE/noF5LL8XxYMO5hs0QsTxVH9TsDMXoiG/v0HTVwn7se28YPO4Q0zhT+OuCXaID4OXkzx/I+XCerxa3mMiwLapoDl1LnLFTMMA/ZLAwp+YnkvH8POfq+ZBsRVRZal3CIdLK6XfLhFJaucZ+jVIjuHx6esLIVKuZUtcP9ZKO5ot6yl2J+g1V7/6sGyVYff7ora5phgfESL3tbSi5H9jHyjUPLwSvmejUPaHcVm7VJ5v8fhKo9uOFaxE098QjFHhDma9OALEgs7urYKJzVXOcpwIDAQAB",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -11,19 +13,10 @@
     "96": "icons/icon-96.png",
     "128": "icons/icon-128.png"
   },
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "smart-download-folder-memory@example.local",
-      "data_collection_permissions": {
-        "required": ["none"]
-      },
-      "strict_min_version": "142.0"
-    }
-  },
-  "permissions": ["downloads", "storage", "menus", "nativeMessaging", "activeTab", "tabs"],
+  "permissions": ["downloads", "storage", "contextMenus", "nativeMessaging", "activeTab", "tabs"],
   "host_permissions": ["https://github.com/*", "https://*.nexusmods.com/*"],
   "background": {
-    "scripts": ["src/background.js"],
+    "service_worker": "src/background.js",
     "type": "module"
   },
   "action": {

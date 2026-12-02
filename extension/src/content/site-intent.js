@@ -1,26 +1,52 @@
 let pageContext = { canIntercept: false, canAssistSaveAs: false };
 let replayedLink = null;
+let autoArmInFlightFor = null;
+let autoArmCompletedFor = null;
 
-async function refreshPageContext() {
+async function maybeAutoArmNexusDownload() {
+  const pageUrl = location.href;
+  if (!globalThis.SmartDownloadLinks?.isNexusDownloadStartPage(pageUrl)) return;
+  if (autoArmInFlightFor === pageUrl || autoArmCompletedFor === pageUrl) return;
+
+  autoArmInFlightFor = pageUrl;
   try {
-    pageContext = await browser.runtime.sendMessage({ type: "get-page-context", pageUrl: location.href });
+    const result = await chrome.runtime.sendMessage({
+      type: "arm-save-as-assist",
+      url: pageUrl,
+      contextUrl: pageUrl
+    });
+    if (result?.ok) autoArmCompletedFor = pageUrl;
   } catch {
-    pageContext = { canIntercept: false, canAssistSaveAs: false };
+    // A later lifecycle event retries if the tab URL was not ready yet.
+  } finally {
+    if (autoArmInFlightFor === pageUrl) autoArmInFlightFor = null;
   }
 }
 
+async function refreshPageContext() {
+  try {
+    pageContext = await chrome.runtime.sendMessage({ type: "get-page-context", pageUrl: location.href });
+  } catch {
+    pageContext = { canIntercept: false, canAssistSaveAs: false };
+  }
+  maybeAutoArmNexusDownload();
+}
+
+// Run before the page builds its automatic download UI. If Brave has not yet
+// updated sender.tab.url, refreshPageContext retries after the first response.
+maybeAutoArmNexusDownload();
 refreshPageContext();
-window.addEventListener("pageshow", refreshPageContext);
-window.addEventListener("popstate", refreshPageContext);
-document.addEventListener("turbo:load", refreshPageContext);
-document.addEventListener("pjax:end", refreshPageContext);
-browser.storage.onChanged.addListener(refreshPageContext);
+window.addEventListener("pageshow", () => { refreshPageContext(); maybeAutoArmNexusDownload(); });
+window.addEventListener("popstate", () => { refreshPageContext(); maybeAutoArmNexusDownload(); });
+document.addEventListener("turbo:load", () => { refreshPageContext(); maybeAutoArmNexusDownload(); });
+document.addEventListener("pjax:end", () => { refreshPageContext(); maybeAutoArmNexusDownload(); });
+chrome.storage.onChanged.addListener(refreshPageContext);
 
 document.addEventListener("click", async (event) => {
   const link = event.target.closest?.("a[href]");
   if (!link) return;
   if (replayedLink === link) return;
-  browser.runtime.sendMessage({
+  chrome.runtime.sendMessage({
     type: "site-intent",
     targetUrl: link.href,
     pageUrl: location.href
@@ -35,7 +61,7 @@ document.addEventListener("click", async (event) => {
     event.stopImmediatePropagation();
     const href = link.href;
     try {
-      await browser.runtime.sendMessage({
+      await chrome.runtime.sendMessage({
         type: "arm-save-as-assist",
         url: href,
         contextUrl: location.href
@@ -52,7 +78,7 @@ document.addEventListener("click", async (event) => {
 
   event.preventDefault();
   event.stopImmediatePropagation();
-  browser.runtime.sendMessage({
+  chrome.runtime.sendMessage({
     type: "smart-download",
     url: link.href,
     contextUrl: location.href

@@ -28,7 +28,6 @@ enum Request {
         timeout_ms: u64,
     },
 }
-
 fn default_collision() -> String {
     "uniquify".into()
 }
@@ -293,7 +292,7 @@ fn window_class(hwnd: windows::Win32::Foundation::HWND) -> String {
 }
 
 #[cfg(windows)]
-fn process_is_firefox(process_id: u32) -> bool {
+fn process_is_brave(process_id: u32) -> bool {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -322,11 +321,11 @@ fn process_is_firefox(process_id: u32) -> bool {
     }
     Path::new(&String::from_utf16_lossy(&buffer[..length as usize]))
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("firefox.exe"))
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("brave.exe"))
 }
 
 #[cfg(windows)]
-unsafe extern "system" fn collect_firefox_dialog(
+unsafe extern "system" fn collect_brave_dialog(
     hwnd: windows::Win32::Foundation::HWND,
     parameter: windows::Win32::Foundation::LPARAM,
 ) -> windows::core::BOOL {
@@ -335,7 +334,7 @@ unsafe extern "system" fn collect_firefox_dialog(
     if IsWindowVisible(hwnd).as_bool() && window_class(hwnd) == "#32770" {
         let mut process_id = 0_u32;
         GetWindowThreadProcessId(hwnd, Some(&mut process_id));
-        if process_is_firefox(process_id) {
+        if process_is_brave(process_id) {
             let dialogs = &mut *(parameter.0 as *mut Vec<windows::Win32::Foundation::HWND>);
             dialogs.push(hwnd);
         }
@@ -344,14 +343,14 @@ unsafe extern "system" fn collect_firefox_dialog(
 }
 
 #[cfg(windows)]
-fn firefox_file_dialogs() -> Result<Vec<windows::Win32::Foundation::HWND>, String> {
+fn brave_file_dialogs() -> Result<Vec<windows::Win32::Foundation::HWND>, String> {
     use windows::Win32::Foundation::LPARAM;
     use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
 
     let mut dialogs = Vec::new();
     unsafe {
         EnumWindows(
-            Some(collect_firefox_dialog),
+            Some(collect_brave_dialog),
             LPARAM((&mut dialogs as *mut Vec<_>) as isize),
         )
         .map_err(|error| error.to_string())?;
@@ -449,11 +448,11 @@ fn navigate_dialog_to(
     };
 
     if !unsafe { SetForegroundWindow(dialog) }.as_bool() {
-        return Err("Windows would not foreground the Firefox Save As dialog.".into());
+        return Err("Windows would not foreground the Brave Save As dialog.".into());
     }
     std::thread::sleep(Duration::from_millis(100));
     if unsafe { GetForegroundWindow() } != dialog {
-        return Err("Firefox Save As did not remain the foreground window.".into());
+        return Err("Brave Save As did not remain the foreground window.".into());
     }
 
     send_key_chord(VK_MENU, VK_D)?;
@@ -520,7 +519,7 @@ fn assist_save_dialog(
     let timeout = Duration::from_millis(timeout_ms.clamp(3_000, 15_000));
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        let candidates: Vec<_> = firefox_file_dialogs()?
+        let candidates: Vec<_> = brave_file_dialogs()?
             .into_iter()
             .filter(|hwnd| !baseline.contains(&(hwnd.0 as usize)))
             .collect();
@@ -528,24 +527,24 @@ fn assist_save_dialog(
             [] => std::thread::sleep(Duration::from_millis(50)),
             [dialog] => {
                 std::thread::sleep(Duration::from_millis(150));
-                let confirmed: Vec<_> = firefox_file_dialogs()?
+                let confirmed: Vec<_> = brave_file_dialogs()?
                     .into_iter()
                     .filter(|hwnd| !baseline.contains(&(hwnd.0 as usize)))
                     .collect();
                 if confirmed.len() != 1 || confirmed[0] != *dialog {
-                    return Err("The Firefox Save As dialog changed while being identified.".into());
+                    return Err("The Brave Save As dialog changed while being identified.".into());
                 }
                 navigate_dialog_to(*dialog, destination)?;
                 return Ok(destination.to_path_buf());
             }
             _ => {
                 return Err(
-                    "More than one new Firefox dialog appeared; assistance was canceled.".into(),
+                    "More than one new Brave dialog appeared; assistance was canceled.".into(),
                 )
             }
         }
     }
-    Err("No new Firefox Save As dialog appeared before the assist timed out.".into())
+    Err("No new Brave Save As dialog appeared before the assist timed out.".into())
 }
 
 #[cfg(not(windows))]
@@ -631,7 +630,7 @@ fn run() -> Result<(), String> {
                 )));
             }
             #[cfg(windows)]
-            let baseline: HashSet<usize> = firefox_file_dialogs()?
+            let baseline: HashSet<usize> = brave_file_dialogs()?
                 .into_iter()
                 .map(|hwnd| hwnd.0 as usize)
                 .collect();

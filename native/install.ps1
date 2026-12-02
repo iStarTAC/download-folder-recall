@@ -1,8 +1,12 @@
 [CmdletBinding()]
-param([switch]$SkipBuild)
+param(
+    [switch]$SkipBuild,
+    [ValidatePattern('^[a-p]{32}$')]
+    [string]$ExtensionId = 'fmalpgladfepkgpfnbhkdhhphdgbcbnp'
+)
 $ErrorActionPreference = 'Stop'
 $HostName = 'com.example.smart_download_folder_memory'
-$InstallDirectory = Join-Path $env:LOCALAPPDATA 'SmartDownloadFolderMemory'
+$InstallDirectory = Join-Path $env:LOCALAPPDATA 'DownloadFolderRecall'
 
 if (-not $SkipBuild) {
     cargo build --release --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
@@ -22,12 +26,18 @@ $Manifest = @{
     description = 'Native helper for Download Folder Recall'
     path = (Join-Path $InstallDirectory 'smart-download-native.exe')
     type = 'stdio'
-    allowed_extensions = @('smart-download-folder-memory@example.local')
+    allowed_origins = @("chrome-extension://$ExtensionId/")
 } | ConvertTo-Json -Depth 4
-Set-Content -LiteralPath $ManifestPath -Value $Manifest -Encoding utf8
+[System.IO.File]::WriteAllText($ManifestPath, $Manifest, [System.Text.UTF8Encoding]::new($false))
 
-$RegistryPath = "HKCU:\Software\Mozilla\NativeMessagingHosts\$HostName"
-New-Item -Path $RegistryPath -Force | Out-Null
-Set-Item -Path $RegistryPath -Value $ManifestPath
+$RegistryPaths = @(
+    "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$HostName",
+    "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
+)
+foreach ($RegistryPath in $RegistryPaths) {
+    New-Item -Path $RegistryPath -Force | Out-Null
+    Set-Item -Path $RegistryPath -Value $ManifestPath
+}
 Write-Host "Installed native helper at $InstallDirectory"
-Write-Host 'Download Folder Recall helper installed. Restart Firefox if it is currently open.'
+Write-Host "Allowed Brave extension ID: $ExtensionId"
+Write-Host 'Download Folder Recall helper installed. Restart Brave if it is currently open.'

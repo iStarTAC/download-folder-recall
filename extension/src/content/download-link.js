@@ -1,6 +1,23 @@
 (() => {
   const ARCHIVE_OR_INSTALLER = /\.(?:7z|bz2|dmg|exe|gz|msi|rar|tar|tgz|xz|zip)(?:$|[?#])/i;
 
+  function isNexusHost(host) {
+    return host === "nexusmods.com" || host.endsWith(".nexusmods.com");
+  }
+
+  function isNexusCdnHost(host) {
+    return host === "nexus-cdn.com" || host.endsWith(".nexus-cdn.com");
+  }
+
+  function isNexusDownloadStartPage(value) {
+    try {
+      const url = new URL(value);
+      return isNexusHost(url.hostname.toLowerCase()) && Boolean(url.searchParams.get("file_id"));
+    } catch {
+      return false;
+    }
+  }
+
   function isInterceptableDownload(href, pageUrl, hasDownloadAttribute = false) {
     let target;
     let page;
@@ -20,12 +37,18 @@
       return /^\/[^/]+\/[^/]+\/(?:releases\/(?:download\/[^/]+|latest\/download)|archive\/refs)\//i.test(target.pathname);
     }
 
-    if (pageHost === "nexusmods.com" || pageHost.endsWith(".nexusmods.com")) {
-      const nexusTarget = targetHost === "nexusmods.com" || targetHost.endsWith(".nexusmods.com");
-      return nexusTarget && ARCHIVE_OR_INSTALLER.test(`${target.pathname}${target.search}`);
+    if (isNexusHost(pageHost)) {
+      // Nexus serves final downloads from dedicated nexus-cdn.com hosts. Trust
+      // those hosts only when the click originated on Nexus Mods.
+      if (isNexusCdnHost(targetHost)) return true;
+      if (!isNexusHost(targetHost)) return false;
+      return ARCHIVE_OR_INSTALLER.test(`${target.pathname}${target.search}`) ||
+        isNexusDownloadStartPage(target.href) ||
+        /(?:^|\/)download(?:\/|$)/i.test(target.pathname) ||
+        /downloadpopup/i.test(target.pathname);
     }
     return false;
   }
 
-  globalThis.SmartDownloadLinks = { isInterceptableDownload };
+  globalThis.SmartDownloadLinks = { isInterceptableDownload, isNexusDownloadStartPage };
 })();

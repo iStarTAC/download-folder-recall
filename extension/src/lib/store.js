@@ -4,7 +4,7 @@ export const DEFAULT_STATE = {
   settings: {
     automaticLearning: true,
     interceptLeftClicks: false,
-    saveAsDialogAssist: false,
+    saveAsDialogAssist: true,
     automaticScope: "host",
     pathDepth: 2,
     collisionAction: "uniquify"
@@ -13,7 +13,7 @@ export const DEFAULT_STATE = {
 };
 
 export async function getState() {
-  const stored = await browser.storage.local.get(DEFAULT_STATE);
+  const stored = await chrome.storage.local.get(DEFAULT_STATE);
   return {
     ...DEFAULT_STATE,
     ...stored,
@@ -34,14 +34,13 @@ export async function putMapping(rule) {
   };
   if (index >= 0) state.mappings[index] = value;
   else state.mappings.push(value);
-  await browser.storage.local.set({ mappings: state.mappings });
+  await chrome.storage.local.set({ mappings: state.mappings });
   return value;
 }
 
 export async function setStatus(kind, message) {
   const lastStatus = { kind, message, at: Date.now() };
-  await browser.storage.local.set({ lastStatus });
-  await browser.action.setBadgeText({ text: kind === "error" ? "!" : "✓" });
-  await browser.action.setBadgeBackgroundColor({ color: kind === "error" ? "#b91c1c" : "#157347" });
-  setTimeout(() => browser.action.setBadgeText({ text: "" }), 5000);
+  await chrome.storage.local.set({ lastStatus });
+  await chrome.action.setBadgeText({ text: kind === "error" ? "!" : "✓" });
+  await chrome.action.setBadgeBackgroundColor({ color: kind === "error" ? "#b91c1c" : "#157347" });
 }

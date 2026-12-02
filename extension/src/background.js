@@ -2,31 +2,48 @@ import { bestIdentityUrl, deriveRule, resolveMapping } from "./lib/url-matcher.j
 import { DEFAULT_STATE, getState, putMapping, setStatus } from "./lib/store.js";
 
 const HOST_NAME = "com.example.smart_download_folder_memory";
-const pending = new Map();
-const recentIntents = [];
-const smartStarts = [];
 const availabilityCache = new Map();
 const DEFAULT_ACTION_TITLE = "Download Folder Recall";
+const RECENT_INTENTS_KEY = "recentIntents";
+const SMART_STARTS_KEY = "smartStarts";
+const MAX_CONTEXT_AGE_MS = 30000;
 let activeDialogAssist = null;
 
 async function savePending(id, task) {
-  pending.set(id, task);
-  await browser.storage.session.set({ [`pending_${id}`]: task });
+  await chrome.storage.session.set({ [`pending_${id}`]: task });
 }
 
 async function takePending(id) {
-  let task = pending.get(id);
-  if (!task) task = (await browser.storage.session.get(`pending_${id}`))[`pending_${id}`];
-  pending.delete(id);
-  await browser.storage.session.remove(`pending_${id}`);
+  const key = `pending_${id}`;
+  const task = (await chrome.storage.session.get(key))[key];
+  await chrome.storage.session.remove(key);
   return task;
 }
 
+async function readFreshEntries(key) {
+  const now = Date.now();
+  const entries = (await chrome.storage.session.get(key))[key] || [];
+  const fresh = entries.filter((entry) => now - entry.at <= MAX_CONTEXT_AGE_MS);
+  if (fresh.length !== entries.length) await chrome.storage.session.set({ [key]: fresh });
+  return fresh;
+}
+
+async function appendEntry(key, entry) {
+  const entries = await readFreshEntries(key);
+  entries.push(entry);
+  await chrome.storage.session.set({ [key]: entries.slice(-30) });
+}
+
+async function removeSmartStart(token) {
+  const entries = await readFreshEntries(SMART_STARTS_KEY);
+  await chrome.storage.session.set({ [SMART_STARTS_KEY]: entries.filter((entry) => entry.token !== token) });
+}
+
 async function initialize() {
-  const current = await browser.storage.local.get();
-  if (!current.settings) await browser.storage.local.set(DEFAULT_STATE);
-  await browser.menus.removeAll();
-  browser.menus.create({
+  const current = await chrome.storage.local.get();
+  if (!current.settings) await chrome.storage.local.set(DEFAULT_STATE);
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({
     id: "smart-download-remembered",
     title: "Download link to remembered folder",
     contexts: ["link"]
@@ -34,17 +51,17 @@ async function initialize() {
   await updateAllTabIndicators();
 }
 
-browser.runtime.onInstalled.addListener(initialize);
-browser.runtime.onStartup.addListener(initialize);
+chrome.runtime.onInstalled.addListener(initialize);
+chrome.runtime.onStartup.addListener(initialize);
 
-browser.menus.onClicked.addListener(async (info, tab) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== "smart-download-remembered") return;
   await startSmartDownload(info.linkUrl, info.pageUrl || tab?.url || "");
 });
 
 async function nativeMessage(message) {
   try {
-    return await browser.runtime.sendNativeMessage(HOST_NAME, message);
+    return await chrome.runtime.sendNativeMessage(HOST_NAME, message);
   } catch (error) {
     throw new Error(`Native helper unavailable: ${error.message}. Run native/install.ps1 first.`);
   }
@@ -72,31 +89,31 @@ async function updateTabIndicator(tabId, url) {
   const state = await getState();
   const mapping = resolveMapping([url || ""], state.mappings, state.disabledHosts);
   if (!mapping) {
-    await browser.action.setBadgeText({ tabId, text: "" });
-    await browser.action.setTitle({ tabId, title: DEFAULT_ACTION_TITLE });
+    await chrome.action.setBadgeText({ tabId, text: "" });
+    await chrome.action.setTitle({ tabId, title: DEFAULT_ACTION_TITLE });
     return;
   }
   const availability = await mappingAvailability(mapping);
   const text = availability.ready ? "✓" : "!";
-  await browser.action.setBadgeText({ tabId, text });
-  await browser.action.setBadgeBackgroundColor({ tabId, color: availability.ready ? "#157347" : "#b91c1c" });
+  await chrome.action.setBadgeText({ tabId, text });
+  await chrome.action.setBadgeBackgroundColor({ tabId, color: availability.ready ? "#157347" : "#b91c1c" });
   const prefix = availability.ready ? "Remembered folder" : "Mapping needs attention";
-  await browser.action.setTitle({ tabId, title: `${prefix}: ${mapping.folder}` });
+  await chrome.action.setTitle({ tabId, title: `${prefix}: ${mapping.folder}` });
 }
 
 async function updateAllTabIndicators() {
-  const tabs = await browser.tabs.query({});
+  const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map((tab) => updateTabIndicator(tab.id, tab.url).catch(() => {})));
 }
 
-browser.tabs.onActivated.addListener(async ({ tabId }) => {
-  const tab = await browser.tabs.get(tabId);
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  const tab = await chrome.tabs.get(tabId);
   await updateTabIndicator(tabId, tab.url);
 });
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === "complete") updateTabIndicator(tabId, changeInfo.url || tab.url).catch(() => {});
 });
-browser.storage.onChanged.addListener((changes, area) => {
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !["mappings", "disabledHosts", "settings"].some((key) => key in changes)) return;
   availabilityCache.clear();
   updateAllTabIndicators().catch(() => {});
@@ -109,19 +126,25 @@ async function startSmartDownload(url, contextUrl) {
     await setStatus("error", "No remembered folder matches this link or page.");
     return { ok: false, error: "No remembered folder matches this link or page." };
   }
-  const start = { targetUrl: url, mapping, contextUrl, at: Date.now() };
-  smartStarts.push(start);
+  const availability = await mappingAvailability(mapping, false);
+  if (!availability.ready) {
+    await setStatus("error", availability.reason);
+    return { ok: false, error: availability.reason };
+  }
+  const start = { token: crypto.randomUUID(), targetUrl: url, mapping, contextUrl, at: Date.now() };
+  await appendEntry(SMART_STARTS_KEY, start);
   try {
-    const id = await browser.downloads.download({ url, saveAs: false, conflictAction: "uniquify" });
-    if (!pending.has(id)) await savePending(id, { mode: "move", mapping, contextUrl, sourceUrl: url });
+    const id = await chrome.downloads.download({ url, saveAs: false, conflictAction: "uniquify" });
+    const key = `pending_${id}`;
+    if (!(await chrome.storage.session.get(key))[key]) {
+      await savePending(id, { mode: "move", mapping, contextUrl, sourceUrl: url });
+    }
     await setStatus("ok", `Downloading for ${mapping.label || mapping.pattern}…`);
     return { ok: true, downloadId: id };
   } catch (error) {
+    await removeSmartStart(start.token);
     await setStatus("error", `Download could not start: ${error.message}`);
     return { ok: false, error: error.message };
-  } finally {
-    const index = smartStarts.indexOf(start);
-    if (index >= 0) smartStarts.splice(index, 1);
   }
 }
 
@@ -139,7 +162,7 @@ async function armSaveAsDialogAssist(mapping) {
 
   let port;
   try {
-    port = browser.runtime.connectNative(HOST_NAME);
+    port = chrome.runtime.connectNative(HOST_NAME);
   } catch (error) {
     return { ok: false, error: `Native helper unavailable: ${error.message}. Run native/install.ps1 first.` };
   }
@@ -188,7 +211,7 @@ async function armSaveAsDialogAssist(mapping) {
       clearTimeout(timeout);
       clearActive();
       if (!acknowledged) {
-        const error = browser.runtime.lastError?.message || "Native helper disconnected before it was armed.";
+        const error = chrome.runtime.lastError?.message || "Native helper disconnected before it was armed.";
         finishAck({ ok: false, error });
       }
     });
@@ -200,20 +223,24 @@ async function armSaveAsDialogAssist(mapping) {
   });
 }
 
-browser.downloads.onCreated.addListener(async (item) => {
-  if (pending.has(item.id)) return;
+chrome.downloads.onCreated.addListener(async (item) => {
+  const pendingKey = `pending_${item.id}`;
+  if ((await chrome.storage.session.get(pendingKey))[pendingKey]) return;
   const now = Date.now();
-  while (smartStarts[0] && now - smartStarts[0].at > 30000) smartStarts.shift();
+  const [smartStarts, recentIntents] = await Promise.all([
+    readFreshEntries(SMART_STARTS_KEY),
+    readFreshEntries(RECENT_INTENTS_KEY)
+  ]);
   const smart = [...smartStarts].reverse().find((entry) => entry.targetUrl === item.url);
   if (smart) {
     await savePending(item.id, { mode: "move", mapping: smart.mapping, contextUrl: smart.contextUrl, sourceUrl: item.url });
+    await removeSmartStart(smart.token);
     return;
   }
-  if (item.byExtensionId === browser.runtime.id) {
+  if (item.byExtensionId === chrome.runtime.id) {
     await savePending(item.id, { mode: "ignore", contextUrl: "", sourceUrl: item.url });
     return;
   }
-  while (recentIntents[0] && now - recentIntents[0].at > 30000) recentIntents.shift();
   const intent = [...recentIntents].reverse().find((entry) => entry.targetUrl === item.url) ||
     [...recentIntents].reverse().find((entry) => now - entry.at < 3000);
   await savePending(item.id, {
@@ -223,10 +250,14 @@ browser.downloads.onCreated.addListener(async (item) => {
   });
 });
 
-browser.downloads.onChanged.addListener(async (delta) => {
+chrome.downloads.onChanged.addListener(async (delta) => {
+  if (delta.state?.current === "interrupted") {
+    await takePending(delta.id);
+    return;
+  }
   if (delta.state?.current !== "complete") return;
   const task = await takePending(delta.id) || { mode: "learn", contextUrl: "", sourceUrl: "" };
-  const [item] = await browser.downloads.search({ id: delta.id });
+  const [item] = await chrome.downloads.search({ id: delta.id });
   if (!item?.filename) return;
 
   if (task.mode === "ignore") return;
@@ -259,12 +290,11 @@ browser.downloads.onChanged.addListener(async (delta) => {
   await setStatus("ok", `Remembered ${folder} for ${rule.label}`);
 });
 
-browser.downloads.onErased.addListener(async (id) => { await takePending(id); });
+chrome.downloads.onErased.addListener(async (id) => { await takePending(id); });
 
-browser.runtime.onMessage.addListener(async (message, sender) => {
+chrome.runtime.onMessage.addListener(async (message, sender) => {
   if (message?.type === "site-intent") {
-    recentIntents.push({ targetUrl: message.targetUrl, pageUrl: message.pageUrl, at: Date.now() });
-    if (recentIntents.length > 30) recentIntents.shift();
+    await appendEntry(RECENT_INTENTS_KEY, { targetUrl: message.targetUrl, pageUrl: message.pageUrl, at: Date.now() });
     return { ok: true };
   }
   if (message?.type === "get-page-context") {
@@ -305,7 +335,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     return startSmartDownload(message.url, message.contextUrl);
   }
   if (message?.type === "get-current") {
-    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const state = await getState();
     const url = tab?.url || "";
     const mapping = resolveMapping([url], state.mappings, state.disabledHosts);
